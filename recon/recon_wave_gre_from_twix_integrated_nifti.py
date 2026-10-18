@@ -84,6 +84,10 @@ from bart.bart_utils.bart_io import (
     export_wave_inputs,
 )
 from utils.espirit_calibration import estimate_espirit_maps
+from utils.noise_prewhitening import (
+    prepare_noise_prewhitener,
+    prewhitening_provenance,
+)
 from utils.plot_coil_sens import plot_csm_magnitude_grid, plot_csm_phase_grid
 from utils.psf_coefficient_processing import (
     AUTO_FIT_PREFILTER_WINDOW,
@@ -183,6 +187,24 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Force TWIX preprocessing and BART reconstruction to run again.",
     )
     parser.set_defaults(resume=True)
+    prewhitening_group = parser.add_mutually_exclusive_group()
+    prewhitening_group.add_argument(
+        "--prewhiten",
+        "--noise-prewhitening",
+        dest="prewhiten",
+        action="store_true",
+        help=(
+            "Estimate receive-noise covariance from the embedded TWIX noise "
+            "scan and prewhiten all physical-coil data before compression."
+        ),
+    )
+    prewhitening_group.add_argument(
+        "--no-prewhiten",
+        dest="prewhiten",
+        action="store_false",
+        help="Disable receive-noise prewhitening (default).",
+    )
+    parser.set_defaults(prewhiten=False)
     coil_group = parser.add_mutually_exclusive_group()
     coil_group.add_argument(
         "--coil-compression-channels",
@@ -206,6 +228,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Reuse the coil-compression matrix; the explicit SENSE backend "
             "also reuses its compatible CSM cache."
+        ),
+    )
+    parser.add_argument(
+        "--wavelet-regularization",
+        "--wavelet-lambda",
+        type=float,
+        default=None,
+        metavar="LAMBDA",
+        help=(
+            "BART wavelet/L1 regularization weight. Passes LAMBDA to bart "
+            "wave -r for wave data or bart pics -r for no-wave data."
         ),
     )
     parser.add_argument(
@@ -413,8 +446,17 @@ def _collect_runtime_config(argv: Sequence[str] | None = None) -> dict[str, Any]
         raise ValueError("--cg-iters must be positive.")
     if args.cg_tol <= 0:
         raise ValueError("--cg-tol must be positive.")
+    if args.wavelet_regularization is not None and (
+        not np.isfinite(args.wavelet_regularization)
+        or args.wavelet_regularization < 0
+    ):
+        raise ValueError("--wavelet-regularization must be finite and nonnegative.")
     if args.validate_only and args.save_bart_inputs:
         raise ValueError("--save-bart-inputs cannot be used with --validate-only.")
+    if args.prewhiten and args.reconstruction_backend != "bart":
+        raise ValueError(
+            "--prewhiten currently requires --reconstruction-backend bart."
+        )
 
     if not np.isfinite(args.espirit_crop) or not 0.0 <= args.espirit_crop <= 1.0:
         raise ValueError("--espirit-crop must be a finite value between 0 and 1.")
@@ -458,6 +500,12 @@ def _collect_runtime_config(argv: Sequence[str] | None = None) -> dict[str, Any]
         "file_tag": _sanitize_token(args.file_tag),
         "mode": args.mode,
         "ncc": 0 if args.no_coil_compression else int(args.ncc),
+        "prewhiten": bool(args.prewhiten),
+        "wavelet_regularization": (
+            None
+            if args.wavelet_regularization is None
+            else float(args.wavelet_regularization)
+        ),
         "reuse_coil_calib": bool(args.reuse_coil_calib),
         "espirit_device": args.espirit_device,
         "espirit_gpu_index": int(args.espirit_gpu_index),
@@ -1217,17 +1265,32 @@ def _coil_cache_paths(
     file_tag: str,
     ncc: int,
     espirit_calib_mode: str,
+    prewhiten: bool = False,
 ) -> dict[str, Path]:
+    """Return coil-calibration cache paths for one processing identity.
+
+    Args:
+        out_folder: Reconstruction output directory.
+        file_tag: Optional user cache suffix.
+        ncc: Requested virtual-coil count, or zero for all channels.
+        espirit_calib_mode: Three-dimensional or slice-wise ESPIRiT mode.
+        prewhiten: Whether the basis includes embedded-noise prewhitening.
+
+    Returns:
+        Mapping of cache artifact roles to paths.
+    """
+
     suffix = _cache_suffix(file_tag)
     mode = _normalize_espirit_calib_mode(espirit_calib_mode)
     calibration = f"_{COIL_CALIBRATION_CACHE_TAG}"
     csm_mode = "" if mode == "3d" else "_slice2d"
     ncc_label = _ncc_cache_label(ncc)
+    noise_tag = "_prewhiten-v1" if prewhiten else ""
     return {
         "wcc": out_folder
-        / f"coil_compression_matrix_ncc{ncc_label}{calibration}{suffix}.npy",
+        / f"coil_compression_matrix_ncc{ncc_label}{noise_tag}{calibration}{suffix}.npy",
         "wcc_bart_manifest": out_folder
-        / f"coil_compression_bart_ncc{ncc_label}{calibration}{suffix}.json",
+        / f"coil_compression_bart_ncc{ncc_label}{noise_tag}{calibration}{suffix}.json",
         "csm_low": out_folder
         / f"csm_acs_ncc{ncc_label}{csm_mode}{calibration}{suffix}.npy",
         "csm_full": out_folder
@@ -1439,13 +1502,40 @@ def load_or_generate_coil_compression_for_bart(
     file_tag: str,
     ncc: int,
     reuse_coil_calib: bool,
+    noise_whitener: np.ndarray | None = None,
 ) -> tuple[np.ndarray, torch.Tensor, int]:
-    """Prepare a requested or identity coil basis and logical ACS for BART."""
+    """Prepare a physical-to-output coil basis and logical ACS for BART.
+
+    Args:
+        twix_file: Integrated Wave-GRE TWIX source.
+        cfg: Validated GRE acquisition configuration.
+        out_folder: Reconstruction output directory.
+        file_tag: Optional cache suffix.
+        ncc: Requested virtual-coil count, or zero for all physical channels.
+        reuse_coil_calib: Reuse a provenance-matched cached basis.
+        noise_whitener: Optional physical-coil row-data prewhitening matrix.
+
+    Returns:
+        Combined physical-to-output basis, raw logical ACS, and physical count.
+    """
 
     logical_acs = _load_logical_integrated_acs(twix_file, cfg)
     ncoil = int(logical_acs.shape[-1])
     effective_ncc = _resolve_virtual_coil_count(ncc, ncoil)
-    paths = _coil_cache_paths(out_folder, file_tag, ncc, "3d")
+    prewhiten = noise_whitener is not None
+    receiver_transform = (
+        _identity_coil_basis(ncoil)
+        if noise_whitener is None
+        else np.asarray(noise_whitener, dtype=np.complex64)
+    )
+    if receiver_transform.shape != (ncoil, ncoil):
+        raise ValueError(
+            "Noise whitener does not match the logical ACS channels: "
+            f"received {receiver_transform.shape}, expected {(ncoil, ncoil)}."
+        )
+    paths = _coil_cache_paths(
+        out_folder, file_tag, ncc, "3d", prewhiten=prewhiten
+    )
     source = twix_file.stat()
     contract = {
         "format_version": 1,
@@ -1463,6 +1553,14 @@ def load_or_generate_coil_compression_for_bart(
             "virtual_coils": effective_ncc,
             "readout_stride": 1,
             **({"mode": "identity"} if int(ncc) == 0 else {}),
+        },
+        "noise_prewhitening": {
+            **prewhitening_provenance(prewhiten),
+            **(
+                {"whitener_sha256": _array_sha256(receiver_transform)}
+                if prewhiten
+                else {}
+            ),
         },
         "readout_oversampling_removal": {
             **COIL_CALIBRATION_READOUT_OVERSAMPLING_REMOVAL,
@@ -1505,20 +1603,26 @@ def load_or_generate_coil_compression_for_bart(
                     "folder or file tag rather than mixing cache generations."
                 )
             print("No compatible Wcc cache found; recomputing from logical ACS.")
+        estimation_acs = apply_cc_coillast_torch(
+            logical_acs, receiver_transform, x_chunk=8
+        )
         if int(ncc) == 0:
-            wcc = _identity_coil_basis(ncoil)
+            compression = _identity_coil_basis(ncoil)
             print(f"Coil compression disabled: retaining all {ncoil} channels.")
         else:
-            wcc, _, cc_energy = estimate_cc_matrix_coillast(
-                logical_acs,
+            compression, _, cc_energy = estimate_cc_matrix_coillast(
+                estimation_acs,
                 ncc=effective_ncc,
-                acs=min(int(logical_acs.shape[1]), int(logical_acs.shape[2])),
+                acs=min(
+                    int(estimation_acs.shape[1]), int(estimation_acs.shape[2])
+                ),
             )
             print(
                 f"Energy retained by {effective_ncc} coils: "
                 f"{float(cc_energy[effective_ncc - 1]):.6f}"
             )
-        print(f"Coil-compression matrix: {wcc.shape}")
+        wcc = receiver_transform @ np.asarray(compression, dtype=np.complex64)
+        print(f"Physical-to-output coil basis: {wcc.shape}")
         np.save(paths["wcc"], np.asarray(wcc))
         print(f"Saved coil compression matrix: {paths['wcc']}")
         cache_manifest = {
@@ -1813,6 +1917,7 @@ def fit_wave_psf_deviation_from_projection(
     cfg: Mapping[str, Any],
     out_folder: Path,
     file_tag: str,
+    noise_whitener: np.ndarray | None = None,
     return_diagnostics: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """Fit one shared raw coefficient solution from integrated calibration.
@@ -1824,6 +1929,8 @@ def fit_wave_psf_deviation_from_projection(
         cfg: Validated GRE sequence and acquisition configuration.
         out_folder: Destination for raw coefficient arrays.
         file_tag: Optional filename suffix token.
+        noise_whitener: Optional physical-coil prewhitening matrix applied to
+            both members of every projection pair before phase fitting.
         return_diagnostics: Append projection-quality evidence for automatic
             coefficient processing.
 
@@ -1854,6 +1961,15 @@ def fit_wave_psf_deviation_from_projection(
             ),
         ),
     }
+    if noise_whitener is not None:
+        receiver_transform = np.asarray(noise_whitener, dtype=np.complex64)
+        projection_ref = {
+            axis: tuple(
+                apply_cc_coillast_torch(array, receiver_transform, x_chunk=8)
+                for array in pair
+            )
+            for axis, pair in projection_ref.items()
+        }
     if any(
         int(array.shape[0]) != nx_os
         for pair in projection_ref.values()
@@ -2316,6 +2432,7 @@ def generate_calibrated_psfs(
     cfg: Mapping[str, Any],
     out_folder: Path,
     file_tag: str,
+    noise_whitener: np.ndarray | None = None,
     psf_plot: bool = True,
     coefficient_processing: str = "smooth",
     fit_kx_min: int | None = None,
@@ -2331,6 +2448,8 @@ def generate_calibrated_psfs(
         cfg: Validated GRE sequence and acquisition configuration.
         out_folder: Destination for coefficient and plot diagnostics.
         file_tag: Optional filename suffix token.
+        noise_whitener: Optional physical-coil prewhitening matrix used by the
+            projection-deviation calibration.
         psf_plot: Write the processed coefficient assessment PNG.
         coefficient_processing: ``smooth`` or ``sine-line``.
         fit_kx_min: Optional inclusive manual sine-line bound.
@@ -2350,6 +2469,7 @@ def generate_calibrated_psfs(
         cfg=cfg,
         out_folder=out_folder,
         file_tag=file_tag,
+        noise_whitener=noise_whitener,
         return_diagnostics=True,
     )
     a_fit, b_fit, c_fit, processing_diagnostics = _process_psf_coefficients(
@@ -3157,25 +3277,29 @@ def save_gre_echo_to_nifti(
 
 
 def _bart_coil_calibration_provenance(
-    espirit_crop: float, ncc: int
+    espirit_crop: float, ncc: int, prewhiten: bool = False
 ) -> dict[str, Any]:
     """Return the BART sensitivity-estimation identity used for safe resume.
 
     Args:
         espirit_crop: BART ecalib eigenvalue crop threshold.
         ncc: Number of virtual coils, or zero when compression is disabled.
+        prewhiten: Whether embedded-noise prewhitening precedes compression.
 
     Returns:
         Manifest fields that identify the BART map-calibration settings.
     """
 
-    return {
+    provenance = {
         "bart_ecalib": {
             "maps": 1,
             "crop": float(espirit_crop),
         },
         "coil_compression": _coil_compression_provenance(ncc),
     }
+    if prewhiten:
+        provenance["noise_prewhitening"] = prewhitening_provenance(True)
+    return provenance
 
 
 def _run_bart_reconstruction(
@@ -3184,7 +3308,7 @@ def _run_bart_reconstruction(
     bart_output_folder: Path,
     runtime: Mapping[str, Any],
 ) -> None:
-    """Run the repository BART wrapper with its GPU wavelet/FISTA defaults."""
+    """Run the BART wrapper with optional wavelet regularization."""
 
     wrapper = Path(__file__).resolve().parent / "bart" / "run_wave_recon.sh"
     command = [
@@ -3203,8 +3327,20 @@ def _run_bart_reconstruction(
         "--espirit-crop",
         f"{float(runtime['espirit_crop']):g}",
     ]
-    if runtime["resume"]:
+    if runtime["resume"] and runtime.get("wavelet_regularization") is None:
         command.append("--resume")
+    if runtime.get("wavelet_regularization") is not None:
+        command.extend(
+            [
+                "--wave-options",
+                "-w",
+                "-r",
+                f"{float(runtime['wavelet_regularization']):g}",
+                "-f",
+                "-g",
+                "--end-wave-options",
+            ]
+        )
     if not runtime["save_nifti"]:
         command.append("--skip-nifti")
     else:
@@ -3235,7 +3371,16 @@ def _run_bart_reconstruction(
             command.append("--twix-use-fov-for-voxel-size")
         command.append("--end-nifti-options")
 
-    print("Running BART Wave-CAIPI reconstruction with default GPU wavelet/FISTA...")
+    if runtime.get("wavelet_regularization") is None:
+        print(
+            "Running BART Wave-CAIPI reconstruction with default GPU "
+            "wavelet/FISTA..."
+        )
+    else:
+        print(
+            "Running BART Wave-CAIPI reconstruction with GPU wavelet/FISTA "
+            f"and regularization={float(runtime['wavelet_regularization']):g}..."
+        )
     subprocess.run(command, check=True)
 
 
@@ -3266,8 +3411,23 @@ def _run_bart_cartesian_reconstruction(
         f"{float(runtime['espirit_crop']):g}",
         "--end-ecalib-options",
     ]
-    if runtime["resume"]:
+    if runtime["resume"] and runtime.get("wavelet_regularization") is None:
         command.append("--resume")
+    if runtime.get("wavelet_regularization") is not None:
+        command.extend(
+            [
+                "--pics-options",
+                "-l1",
+                "-r",
+                f"{float(runtime['wavelet_regularization']):g}",
+                "--fista",
+                "-i",
+                "300",
+                "-g",
+                "-S",
+                "--end-pics-options",
+            ]
+        )
     if not runtime["save_nifti"]:
         command.append("--skip-nifti")
     else:
@@ -3298,8 +3458,55 @@ def _run_bart_cartesian_reconstruction(
             command.append("--twix-use-fov-for-voxel-size")
         command.append("--end-nifti-options")
 
-    print("Running BART Cartesian PICS reconstruction with GPU wavelet/FISTA...")
+    if runtime.get("wavelet_regularization") is None:
+        print("Running BART Cartesian PICS reconstruction with GPU wavelet/FISTA...")
+    else:
+        print(
+            "Running BART Cartesian PICS reconstruction with GPU wavelet/FISTA "
+            f"and regularization={float(runtime['wavelet_regularization']):g}..."
+        )
     subprocess.run(command, check=True)
+
+
+def _prepare_optional_noise_prewhitening(
+    *, twix_file: Path, out_folder: Path, enabled: bool
+) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """Prepare and record an optional physical-coil noise whitener.
+
+    Args:
+        twix_file: Integrated Siemens TWIX source with embedded noise data.
+        out_folder: Reconstruction output directory.
+        enabled: Whether prewhitening was requested.
+
+    Returns:
+        Optional physical-coil whitener and JSON-compatible diagnostics.
+
+    Side Effects:
+        When enabled, writes covariance, whitener, eigenvalues, and a JSON
+        report under ``diagnostics/noise_prewhitening``.
+    """
+
+    if not enabled:
+        return None, prewhitening_provenance(False)
+
+    print("Estimating receive-noise prewhitening from embedded TWIX noise scan...")
+    covariance, whitener, eigenvalues, diagnostics = prepare_noise_prewhitener(
+        twix_file
+    )
+    destination = out_folder / "diagnostics" / "noise_prewhitening"
+    destination.mkdir(parents=True, exist_ok=True)
+    np.save(destination / "noise_covariance_physical_coils.npy", covariance)
+    np.save(destination / "noise_whitener_physical_coils.npy", whitener)
+    np.save(destination / "noise_covariance_eigenvalues.npy", eigenvalues)
+    (destination / "report.json").write_text(
+        json.dumps(diagnostics, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        "Noise prewhitening ready: "
+        f"{diagnostics['physical_coils']} coils, "
+        f"identity error={diagnostics['whitener_identity_error']:.3e}."
+    )
+    return whitener, diagnostics
 
 
 def _remove_cartesian_readout_oversampling(
@@ -3409,18 +3616,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     resume_is_current = (
         runtime["resume"]
         and runtime["reconstruction_backend"] == "bart"
+        and runtime["wavelet_regularization"] is None
         and resume_checker(
             bart_folder,
             bart_output_folder,
             source_twix=runtime["twix_file"],
             source_seq=runtime["seq_file"],
             expected_coil_calibration=_bart_coil_calibration_provenance(
-                runtime["espirit_crop"], runtime["ncc"]
+                runtime["espirit_crop"],
+                runtime["ncc"],
+                runtime["prewhiten"],
             ),
             allow_legacy_provenance=(
                 mode == "wave"
                 and np.isclose(runtime["espirit_crop"], 0.8)
                 and runtime["ncc"] == 12
+                and not runtime["prewhiten"]
             ),
         )
     )
@@ -3433,7 +3644,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             source_twix=runtime["twix_file"],
             source_seq=runtime["seq_file"],
             expected_coil_calibration=_bart_coil_calibration_provenance(
-                runtime["espirit_crop"], runtime["ncc"]
+                runtime["espirit_crop"],
+                runtime["ncc"],
+                runtime["prewhiten"],
             ),
             allow_legacy_provenance=False,
         )
@@ -3465,6 +3678,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Interrupted BART reconstruction resumed from current inputs.")
         return 0
 
+    noise_whitener, noise_diagnostics = _prepare_optional_noise_prewhitening(
+        twix_file=runtime["twix_file"],
+        out_folder=runtime["out_folder"],
+        enabled=runtime["prewhiten"],
+    )
     logical_acs = None
     if runtime["reconstruction_backend"] == "bart":
         print("Preparing coil compression for BART; skipping SigPy ESPIRiT...")
@@ -3475,6 +3693,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             file_tag=runtime["file_tag"],
             ncc=runtime["ncc"],
             reuse_coil_calib=runtime["reuse_coil_calib"],
+            noise_whitener=noise_whitener,
         )
         csm_full = None
     else:
@@ -3546,6 +3765,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cfg=cfg,
             out_folder=runtime["out_folder"],
             file_tag=runtime["file_tag"],
+            noise_whitener=noise_whitener,
             coefficient_processing=runtime["psf_coefficient_processing"],
             fit_kx_min=runtime["psf_fit_kx_min"],
             fit_kx_max=runtime["psf_fit_kx_max"],
@@ -3579,9 +3799,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "source": "integrated refscan set 4",
                     "source_twix": str(runtime["twix_file"].resolve()),
                     "source_seq": str(runtime["seq_file"].resolve()),
+                    "noise_prewhitening_diagnostics": noise_diagnostics,
                     **(
                         _bart_coil_calibration_provenance(
-                            runtime["espirit_crop"], runtime["ncc"]
+                            runtime["espirit_crop"],
+                            runtime["ncc"],
+                            runtime["prewhiten"],
                         )
                         if runtime["reconstruction_backend"] == "bart"
                         else {}
@@ -3635,8 +3858,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "source": "integrated refscan set 4",
                 "source_twix": str(runtime["twix_file"].resolve()),
                 "source_seq": str(runtime["seq_file"].resolve()),
+                "noise_prewhitening_diagnostics": noise_diagnostics,
                 **_bart_coil_calibration_provenance(
-                    runtime["espirit_crop"], runtime["ncc"]
+                    runtime["espirit_crop"],
+                    runtime["ncc"],
+                    runtime["prewhiten"],
                 ),
                 "readout_oversampling_removal": {
                     **COIL_CALIBRATION_READOUT_OVERSAMPLING_REMOVAL,

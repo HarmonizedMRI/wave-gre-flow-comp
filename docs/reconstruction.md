@@ -189,6 +189,9 @@ When `--espirit-cpu-workers` is omitted, Joblib selects the available physical-c
 | `--coil-compression-channels N` (`--vcc-channels`, `--ncc`) | `12` | Number of virtual coils retained; cache and resume provenance include this value |
 | `--no-vcc` (`--no-coil-compression`) | off | Retain all physical receiver channels with an identity basis; uses separate `nccall` caches |
 | `--reuse-coil-calib` | off | Reuse compatible cached coil compression and CSM files |
+| `--prewhiten` | off | Estimate covariance from the embedded TWIX noise scan and prewhiten before VCC |
+| `--no-prewhiten` | on | Explicitly retain the historical unwhitened receive model |
+| `--wavelet-regularization VALUE` (`--wavelet-lambda`) | unset | Set `bart wave -r` for wave data or `bart pics -r` for no-wave data |
 | `--espirit-device {auto,cpu,gpu}` | `auto` | Select ESPIRiT execution device |
 | `--espirit-gpu-index N` | `0` | Select CUDA GPU index |
 | `--espirit-calib-mode {3d,slice2d}` | `3d` | Select native 3D or CPU-parallel slice2d ESPIRiT |
@@ -207,6 +210,20 @@ When `--espirit-cpu-workers` is omitted, Joblib selects the available physical-c
 | `--validate-only` | off | Validate sequence-derived configuration without reading TWIX |
 
 Use `--help` as the authoritative complete argument reference for the checked-out code.
+
+Prewhitening is applied to the integrated ACS, image data, and projection PSF
+calibration before coil compression. The physical-coil whitener and subsequent
+PCA basis are multiplied into one streaming transform, so the large IMAGE
+array is never materialized at the physical channel count. Noise covariance,
+whitener, eigenvalues, and validation diagnostics are written under
+`<out>/diagnostics/noise_prewhitening`. Prewhitened cache and resume identities
+are distinct from historical unwhitened outputs.
+
+For example, add `--prewhiten --wavelet-regularization 0.001` to the integrated
+Python command. Wave data use `wave -w -r VALUE -f -g`; no-wave Cartesian data
+use `pics -l1 -r VALUE --fista -i 300 -g -S`. A custom regularization request
+reuses validated BART inputs but deliberately reruns BART outputs because older
+output manifests do not record the solver weight.
 
 ## BART Wave-CAIPI input export
 

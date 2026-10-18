@@ -37,6 +37,19 @@ def _quality(length: int) -> dict[str, dict[str, np.ndarray]]:
 
 
 class GrePsfCalibrationTests(unittest.TestCase):
+    def test_prewhitening_cli_and_resume_identity_are_explicit(self) -> None:
+        """Prewhitening should be opt-in and invalidate unwhitened resume."""
+
+        base = ["recon", "--twix", "input.dat", "--seq", "input.seq", "--out", "out"]
+        self.assertFalse(native._build_arg_parser().parse_args(base[1:]).prewhiten)
+        self.assertTrue(
+            native._build_arg_parser().parse_args(base[1:] + ["--prewhiten"]).prewhiten
+        )
+        default = native._bart_coil_calibration_provenance(0.8, 20)
+        whitened = native._bart_coil_calibration_provenance(0.8, 20, True)
+        self.assertNotIn("noise_prewhitening", default)
+        self.assertTrue(whitened["noise_prewhitening"]["enabled"])
+
     def test_virtual_coil_count_accepts_all_supported_cli_names(self) -> None:
         """Canonical and compatibility names should configure the same value."""
 
@@ -115,6 +128,37 @@ class GrePsfCalibrationTests(unittest.TestCase):
                 ).is_file()
             )
 
+    def test_prewhitening_precedes_identity_or_pca_coil_basis(self) -> None:
+        """The saved streaming basis should include whitening before VCC."""
+
+        logical_acs = torch.ones((4, 2, 2, 3), dtype=torch.complex64)
+        whitener = np.diag([1.0, 2.0, 3.0]).astype(np.complex64)
+        cfg = {"Nx": 4, "Nx_os": 8, "os_factor": 2}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            twix = root / "input.dat"
+            twix.touch()
+            with patch.object(
+                native, "_load_logical_integrated_acs", return_value=logical_acs
+            ), patch.object(native, "estimate_cc_matrix_coillast") as estimate:
+                basis, _, _ = native.load_or_generate_coil_compression_for_bart(
+                    twix_file=twix,
+                    cfg=cfg,
+                    out_folder=root,
+                    file_tag="",
+                    ncc=0,
+                    reuse_coil_calib=False,
+                    noise_whitener=whitener,
+                )
+            estimate.assert_not_called()
+            np.testing.assert_array_equal(basis, whitener)
+            self.assertTrue(
+                (
+                    root
+                    / "coil_compression_matrix_nccall_prewhiten-v1_roimgcrop-v1.npy"
+                ).is_file()
+            )
+
     def test_integrated_bart_command_forwards_espirit_crop(self) -> None:
         """The integrated BART backend must pass its crop to the wrapper."""
 
@@ -136,6 +180,40 @@ class GrePsfCalibrationTests(unittest.TestCase):
         crop_index = command.index("--espirit-crop")
         self.assertEqual(command[crop_index + 1], "0.5")
         run.assert_called_once_with(command, check=True)
+
+    def test_integrated_bart_command_forwards_wavelet_regularization(self) -> None:
+        """The integrated CLI should pass a requested BART wavelet weight."""
+
+        runtime = {
+            "twix_file": Path("/tmp/input.dat"),
+            "seq_file": Path("/tmp/input.seq"),
+            "espirit_crop": 0.8,
+            "resume": True,
+            "save_nifti": False,
+            "wavelet_regularization": 0.002,
+        }
+        with patch.object(native.subprocess, "run") as run:
+            native._run_bart_reconstruction(
+                bart_input_folder=Path("/tmp/bart_inputs"),
+                bart_output_folder=Path("/tmp/bart_output"),
+                runtime=runtime,
+            )
+        command = run.call_args.args[0]
+        self.assertNotIn("--resume", command)
+        start = command.index("--wave-options")
+        self.assertEqual(
+            command[start : start + 8],
+            [
+                "--wave-options",
+                "-w",
+                "-r",
+                "0.002",
+                "-f",
+                "-g",
+                "--end-wave-options",
+                "--skip-nifti",
+            ],
+        )
 
     def test_integrated_cartesian_command_forwards_espirit_crop(self) -> None:
         """The no-wave BART backend must pass crop through ecalib options."""
@@ -161,6 +239,44 @@ class GrePsfCalibrationTests(unittest.TestCase):
             ["-c", "0.5", "--end-ecalib-options"],
         )
         run.assert_called_once_with(command, check=True)
+
+    def test_integrated_cartesian_command_forwards_wavelet_regularization(self) -> None:
+        """The no-wave BART backend must pass a custom PICS L1 weight."""
+
+        runtime = {
+            "twix_file": Path("/tmp/input.dat"),
+            "seq_file": Path("/tmp/input.seq"),
+            "espirit_crop": 0.5,
+            "resume": True,
+            "save_nifti": False,
+            "wavelet_regularization": 0.002,
+        }
+        with patch.object(native.subprocess, "run") as run:
+            native._run_bart_cartesian_reconstruction(
+                bart_input_folder=Path("/tmp/bart_inputs"),
+                bart_output_folder=Path("/tmp/bart_output"),
+                runtime=runtime,
+            )
+
+        command = run.call_args.args[0]
+        self.assertNotIn("--resume", command)
+        start = command.index("--pics-options")
+        self.assertEqual(
+            command[start : start + 11],
+            [
+                "--pics-options",
+                "-l1",
+                "-r",
+                "0.002",
+                "--fista",
+                "-i",
+                "300",
+                "-g",
+                "-S",
+                "--end-pics-options",
+                "--skip-nifti",
+            ],
+        )
 
     def test_cartesian_readout_crop_matches_full_tensor_operation(self) -> None:
         """Chunked no-wave cropping should preserve every echo and coil."""
