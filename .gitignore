@@ -234,3 +234,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Phantom example: downloaded data and reconstruction outputs
+/examples/phantom/data/
+/examples/phantom/output/
