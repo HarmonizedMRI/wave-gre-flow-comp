@@ -246,6 +246,17 @@ assert(Nx == 250 && Ny == 250 && Nz == 72, ...
 Ry = 3;                                      % acceleration along LIN/y
 Rz = 1;                                      % acceleration along PAR/z
 
+% ------------------------- PE acquisition order -------------------------
+% LIN is the outer loop and PAR the inner loop (one PAR sweep per LIN line).
+% false (default): LIN lines are acquired in linear order, as before.
+% true: LIN lines are acquired as peDistributedInterleaves interleaves
+%       (LIN list entries 1:n:end, 2:n:end, ...), so every 1/n of the scan
+%       samples the whole ky range instead of one contiguous band. This makes
+%       retrospective motion estimation by data consistency well posed.
+%       PAR order, TR, ADC labels, and the reconstruction are unchanged.
+isPEOrderDistributed     = false;
+peDistributedInterleaves = 8;                % used only when true
+
 % ------------------------- FLASH calibration -------------------------
 % Calibration is appended after the GRE image acquisition and routed to
 % TWIX refscan using compact local LIN/PAR labels inside SET=0:4.
@@ -1687,9 +1698,26 @@ assert(ismember(floor(Ny/2)+1, imageYIdx) && ...
     ismember(floor(Nz/2)+1, imageZIdx), ...
     'Accelerated image sampling must include both k-space center indices.');
 
+% Acquisition order of the LIN outer loop (imageYIdx stays sorted).
+assert(islogical(isPEOrderDistributed) && isscalar(isPEOrderDistributed), ...
+    'isPEOrderDistributed must be true or false.');
+if isPEOrderDistributed
+    imageYOrder = makeDistributedIndexOrder(imageYIdx, peDistributedInterleaves);
+    linAcquisitionOrder = 'distributed';
+    linAcquisitionInterleaves = peDistributedInterleaves;
+else
+    imageYOrder = imageYIdx;
+    linAcquisitionOrder = 'linear';
+    linAcquisitionInterleaves = 1;
+end
+assert(isequal(sort(imageYOrder), imageYIdx), ...
+    'The LIN acquisition order must be a permutation of the LIN list.');
+
 fprintf('\nGRE PE table:\n');
 fprintf('  Image: %d y/LIN x %d z/PAR = %d PE positions\n', ...
     numel(imageYIdx), numel(imageZIdx), nImagePE);
+fprintf('  LIN acquisition order: %s (%d interleave(s))\n', ...
+    linAcquisitionOrder, linAcquisitionInterleaves);
 fprintf('  Readouts: %d PE positions x %d echoes x %d averages = %d\n', ...
     nImagePE, Nechoes, naverage, nImagePE*Nechoes*naverage);
 
@@ -2071,7 +2099,7 @@ end
 
 nImageReadouts = 0;
 for iAvg = 1:naverage
-    for iy = imageYIdx
+    for iy = imageYOrder
         for iz = imageZIdx
             [rf, adc, rf_phase, rf_inc] = updateRfAndAdcPhase(rf, adc, rf_phase, rf_inc, rfSpoilingInc);
             seq.addBlock(rf, gz_ss);
@@ -2495,14 +2523,14 @@ assert(nImageReadouts == expectedImageReadouts, ...
 assert(numel(adc_lbl.LIN) == expectedImageReadouts + nCalReadoutsExpected, ...
     'Unexpected total ADC count.');
 
-% Exact GRE order: AVG -> LIN -> PAR -> ECO.
+% Exact GRE order: AVG -> LIN (imageYOrder) -> PAR -> ECO.
 expectedLIN_img = zeros(expectedImageReadouts,1);
 expectedPAR_img = zeros(expectedImageReadouts,1);
 expectedECO_img = zeros(expectedImageReadouts,1);
 expectedAVG_img = zeros(expectedImageReadouts,1);
 kkExpected = 0;
 for iAvg = 1:naverage
-    for iy = imageYIdx
+    for iy = imageYOrder
         for iz = imageZIdx
             for c = 1:Nechoes
                 kkExpected = kkExpected + 1;
@@ -2622,6 +2650,8 @@ seq.setDefinition('Rlin', Ry);
 seq.setDefinition('Rpar', Rz);
 seq.setDefinition('Ny_meas', numel(imageYIdx));
 seq.setDefinition('Nz_meas', numel(imageZIdx));
+seq.setDefinition('LINAcquisitionOrder', linAcquisitionOrder);
+seq.setDefinition('LINAcquisitionInterleaves', linAcquisitionInterleaves);
 seq.setDefinition('ReadoutOversamplingFactor', os_factor);
 seq.setDefinition('ReadoutDuration', Tread);
 seq.setDefinition('ReadoutPolarity', 'monopolar');
@@ -2730,6 +2760,10 @@ seqBaseName = sprintf( ...
     'A%s_C%d_%s_%s'], ...
     fovString, Nechoes, Ry, Rz, os_factor, gwave_name, Ncycles, ...
     centerTag, sys_type);
+% The default linear order keeps the previous file name.
+if isPEOrderDistributed
+    seqBaseName = sprintf('%s_PEd%d', seqBaseName, peDistributedInterleaves);
+end
 
 % Store the format-independent name in the sequence header.
 seq.setDefinition('Name', seqBaseName);

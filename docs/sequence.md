@@ -90,6 +90,25 @@ AVG = 0 ... naverage-1
 
 The image data are expected in the Siemens TWIX `image` container.
 
+The loops run AVG → LIN → PAR → ECO. Each LIN line is followed by a full PAR
+sweep (`Nz` TRs). By default, the LIN lines are acquired in linear order, so
+any stretch of the scan covers one contiguous ky band.
+
+Setting `isPEOrderDistributed = true` in the generator acquires the LIN lines
+as `peDistributedInterleaves` interleaves instead (LIN list entries `1:n:end`,
+then `2:n:end`, and so on). Every 1/n of the scan then samples the whole ky
+range. This makes retrospective motion estimation by data consistency well
+posed: with the linear order, a block of lines acquired in another head
+position looks almost consistent.
+
+The option changes only the acquisition order:
+
+- PAR order, TR, and ADC labels are unchanged.
+- The reconstruction places data by labels.
+- The `.seq` file records `LINAcquisitionOrder` and
+  `LINAcquisitionInterleaves`.
+- The file name gains a `_PEd<n>` suffix.
+
 ### 2. FLASH wave-calibration acquisition
 
 ```text
