@@ -96,7 +96,7 @@ This checks the sequence trajectory and definitions without loading imaging data
 
 1. Read the Pulseq sequence and its definitions.
 2. Validate matrix dimensions, oversampling, FOV, echoes, averages, acceleration, calibration layout, orientation, wave channels, and k-space ordering.
-3. Split the sequence ADC trajectory into image and appended calibration lines.
+3. Split the sequence ADC trajectory into image and appended calibration lines, and check the declared k-space ordering against the LIN/PAR label polarity measured from the ADC labels and trajectory.
 4. Inspect the image trajectory and resolve wave/no-wave mode.
 5. Load the integrated ACS from TWIX `refscan` SET 4 and remove readout
    oversampling with a centered readout IFFT, central nominal-FOV image crop,
@@ -200,7 +200,7 @@ When `--espirit-cpu-workers` is omitted, Joblib selects the available physical-c
 | `--cg-iters N` | `50` | Maximum CG iterations |
 | `--cg-tol VALUE` | `1e-6` | Relative CG stopping tolerance |
 | `--reconstruction-backend {bart,sense}` | `bart` | Run BART Wave or Cartesian PICS with GPU wavelet/FISTA, or explicitly opt into local CG-SENSE |
-| `--yflip {-1,1}` | sequence-derived | Override LIN PSF sign |
+| `--yflip {-1,1}` | sequence-derived | Override LIN PSF sign; with `--zflip`, also runs past a `KspaceOrdering` mismatch (with a warning) |
 | `--zflip {-1,1}` | sequence-derived | Override PAR PSF sign |
 | `--psf-coefficient-processing {smooth,sine-line}` | `smooth` | Select PSF coefficient post-processing for wave data |
 | `--psf-fit-kx-min N` | none | Inclusive manual `sine-line` bound; omit both bounds for automatic selection |

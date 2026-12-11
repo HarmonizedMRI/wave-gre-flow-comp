@@ -96,6 +96,12 @@ from utils.psf_coefficient_processing import (
     sine_line_model,
 )
 from utils.psf_wrapped_phase_fit import fit_wrapped_phase_planes, smooth_1d_nan
+from utils.sequence_pe_polarity import (
+    SequencePEPolarity,
+    kspace_ordering_mismatches,
+    kspace_ordering_sign,
+    measure_pe_polarity,
+)
 from utils.twix_import import (
     load_img_coil_compressed,
     load_ref_set,
@@ -727,18 +733,7 @@ def _derive_gre_config(
     ordering = str(
         _get_definition(defs, ("KspaceOrdering", "KSpaceOrdering"), "negative_to_positive")
     ).strip().lower()
-    ordering_map = {
-        "negative_to_positive": (1, 1),
-        "negative-to-positive": (1, 1),
-        "positive_to_negative": (-1, -1),
-        "positive-to-negative": (-1, -1),
-    }
-    if ordering not in ordering_map:
-        raise ValueError(
-            "Unsupported KspaceOrdering. Expected 'negative_to_positive' or "
-            f"'positive_to_negative', got {ordering!r}."
-        )
-    default_yflip, default_zflip = ordering_map[ordering]
+    default_yflip = default_zflip = kspace_ordering_sign(ordering)
     yflip = int(yflip_override if yflip_override is not None else default_yflip)
     zflip = int(zflip_override if zflip_override is not None else default_zflip)
 
@@ -824,6 +819,95 @@ def _split_adc_trajectory(
     return image_lines, calib_lines
 
 
+def _format_polarity(signs: Iterable[int]) -> str:
+    """Return LIN/PAR polarity signs as text such as ``+1/+1``."""
+    return "/".join(f"{int(sign):+d}" for sign in signs)
+
+
+def _verify_kspace_ordering(
+    seq: pp.Sequence,
+    cfg: Mapping[str, Any],
+    image_lines: np.ndarray,
+    calib_lines: np.ndarray,
+    *,
+    yflip_override: int | None = None,
+    zflip_override: int | None = None,
+) -> SequencePEPolarity:
+    """Check the declared k-space ordering against the measured PE polarity.
+
+    The default PSF signs come from the ``KspaceOrdering`` definition, and the
+    reconstruction places image and calibration data on one LIN/PAR grid. Both
+    are only valid if the labels really traverse k-space as declared, so the
+    polarity d(k)/d(label) is measured from the ADC labels and trajectory.
+
+    Args:
+        seq: Loaded Pulseq sequence.
+        cfg: Sequence configuration from :func:`_derive_gre_config`.
+        image_lines: Image ADC trajectory, shape ``(3, n_image, Nx_os)``.
+        calib_lines: Calibration ADC trajectory, shape ``(3, n_calib, Nx_os)``.
+        yflip_override: Explicit ``--yflip`` value, or ``None``.
+        zflip_override: Explicit ``--zflip`` value, or ``None``.
+
+    Returns:
+        The measured :class:`SequencePEPolarity`.
+
+    Raises:
+        ValueError: If labels and trajectory are inconsistent, if image and
+            calibration readouts use different polarities, or if a k-space
+            ordering definition disagrees with the measurement while
+            ``--yflip`` and ``--zflip`` are not both given explicitly.
+
+    Side effects:
+        Prints a warning when explicit flips are used despite a disagreeing
+        declaration, or when they differ from the measured polarity.
+    """
+    adc_labels = seq.evaluate_labels(evolution="adc")
+    # The trajectory split keeps ADC order: image readouts first, then the
+    # appended calibration module.
+    adc_kspace = np.concatenate(
+        (np.mean(image_lines, axis=-1), np.mean(calib_lines, axis=-1)), axis=1
+    )
+    polarity = measure_pe_polarity(adc_labels, adc_kspace)
+    if not polarity.shared:
+        raise ValueError(
+            "Image and calibration readouts traverse LIN/PAR k-space in different "
+            f"directions (d k / d label: image {_format_polarity(polarity.imaging)}, "
+            f"calibration {_format_polarity(polarity.calibration)}). This "
+            "reconstruction requires matching image and calibration ordering."
+        )
+
+    defs = cfg["defs"]
+    mismatches = kspace_ordering_mismatches(
+        polarity,
+        cfg["KspaceOrdering"],
+        image_ordering=_get_definition(defs, "ImageKspaceOrdering"),
+        calibration_ordering=_get_definition(defs, "CalibrationKspaceOrdering"),
+    )
+    measured_flips = polarity.calibration
+    if mismatches:
+        detail = "; ".join(mismatches)
+        if yflip_override is None or zflip_override is None:
+            raise ValueError(
+                "The k-space ordering declared in the .seq file disagrees with its "
+                f"phase-encode trajectory: {detail}. Check that the .seq file belongs "
+                "to this scan. The measured polarity corresponds to "
+                f"--yflip {measured_flips[0]} --zflip {measured_flips[1]}; pass both "
+                "flags explicitly to reconstruct anyway."
+            )
+        print(f"WARNING: {detail}. Using the explicit --yflip/--zflip values.")
+
+    for flag, override, measured in (
+        ("--yflip", yflip_override, measured_flips[0]),
+        ("--zflip", zflip_override, measured_flips[1]),
+    ):
+        if override is not None and int(override) != int(measured):
+            print(
+                f"WARNING: {flag} {int(override)} differs from the measured "
+                f"phase-encode polarity {int(measured):+d}."
+            )
+    return polarity
+
+
 def _line_wave_excursion(line: np.ndarray) -> float:
     line = np.asarray(line, dtype=np.float64)
     centered = line - np.mean(line)
@@ -885,7 +969,18 @@ def _resolve_reconstruction_mode(requested: str, detected: str) -> str:
     return requested
 
 
-def _print_sequence_summary(cfg: Mapping[str, Any], detected_mode: str | None = None) -> None:
+def _print_sequence_summary(
+    cfg: Mapping[str, Any],
+    detected_mode: str | None = None,
+    pe_polarity: SequencePEPolarity | None = None,
+) -> None:
+    """Print the sequence-derived acquisition parameters of the run.
+
+    Args:
+        cfg: Sequence configuration from :func:`_derive_gre_config`.
+        detected_mode: Resolved ``wave``/``nowave`` mode, if known.
+        pe_polarity: Measured LIN/PAR label polarity, if checked.
+    """
     res_mm = tuple(v * 1e3 for v in cfg["res_xyz_m"])
     te_ms = [float(v) * 1e3 for v in cfg["TE_s"]]
     print("Integrated Wave-GRE reconstruction")
@@ -909,6 +1004,12 @@ def _print_sequence_summary(cfg: Mapping[str, Any], detected_mode: str | None = 
         f"  K-space ordering: {cfg['KspaceOrdering']} -> "
         f"yflip={cfg['yflip']}, zflip={cfg['zflip']}"
     )
+    if pe_polarity is not None:
+        print(
+            "  Measured LIN/PAR polarity (d k / d label): "
+            f"image {_format_polarity(pe_polarity.imaging)}, "
+            f"calibration {_format_polarity(pe_polarity.calibration)}"
+        )
     print(f"  Flow compensation: {cfg['UseFlowComp']}")
     if detected_mode is not None:
         print(f"  Detected image mode: {detected_mode}")
@@ -3578,9 +3679,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         zflip_override=runtime["zflip_override"],
     )
     image_lines, calib_lines = _split_adc_trajectory(seq, cfg)
+    pe_polarity = _verify_kspace_ordering(
+        seq,
+        cfg,
+        image_lines,
+        calib_lines,
+        yflip_override=runtime["yflip_override"],
+        zflip_override=runtime["zflip_override"],
+    )
     detected_mode = _detect_image_wave_mode(image_lines, cfg)
     mode = _resolve_reconstruction_mode(runtime["mode"], detected_mode)
-    _print_sequence_summary(cfg, detected_mode=mode)
+    _print_sequence_summary(cfg, detected_mode=mode, pe_polarity=pe_polarity)
     nifti_voxel_size_mm = _derive_nifti_voxel_size_mm(cfg)
     print(
         "  NIfTI voxel size from .seq: "

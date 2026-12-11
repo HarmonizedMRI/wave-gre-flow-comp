@@ -194,7 +194,14 @@ negative_to_positive -> yflip = +1, zflip = +1
 positive_to_negative -> yflip = -1, zflip = -1
 ```
 
-Manual `--yflip` and `--zflip` overrides exist for controlled debugging, but the sequence-derived values should normally be used.
+Before reconstruction, the declaration is checked against the sequence itself. The reconstruction measures the sign of d k / d label for LIN and PAR from the ADC labels and the Pulseq trajectory, separately for the image readouts and for the REF-labelled calibration readouts. `negative_to_positive` requires +1 on both axes and `positive_to_negative` requires -1. When present, `ImageKspaceOrdering` and `CalibrationKspaceOrdering` must also match the measurement of their own readouts. The run summary prints the measured polarity.
+
+The reconstruction stops in two cases:
+
+- image and calibration readouts traverse k-space in different directions, which this reconstruction does not support;
+- a declaration disagrees with the measurement. The error message names the `--yflip`/`--zflip` values that match the measured polarity.
+
+Manual `--yflip` and `--zflip` overrides exist for controlled debugging, but the sequence-derived values should normally be used. Passing both flags lets a sequence with a disagreeing declaration run, with a warning; a flag that differs from the measured polarity is also reported as a warning.
 
 ## Flow compensation
 

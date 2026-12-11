@@ -250,7 +250,7 @@ Default SET meanings are:
 
 ### K-space ordering or PSF sign looks wrong
 
-The reconstruction derives `yflip` and `zflip` from `KspaceOrdering`. Manual overrides should be used only when independently justified:
+The reconstruction derives `yflip` and `zflip` from `KspaceOrdering` and checks that declaration against the LIN/PAR label polarity measured from the `.seq` trajectory (see [K-space ordering](sequence.md#k-space-ordering)). An error such as `The k-space ordering declared in the .seq file disagrees with its phase-encode trajectory` means the definition does not describe the actual phase encoding. Manual overrides should be used only when independently justified, and both must be given to run past that error:
 
 ```text
 --yflip -1|1
