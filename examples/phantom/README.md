@@ -1,11 +1,5 @@
 # Phantom example
 
-> **Status: the phantom dataset is not published yet.** `download_url` in
-> [`phantom_dataset.json`](phantom_dataset.json) is `null`, so the scripts
-> below report that the data are not available and exit with code 3. The
-> download link will be added to that file once the data are uploaded.
-> Everything else works now; `--dry-run` shows the checks and the command.
-
 This example downloads a public multi-echo Wave-GRE phantom scan, after asking
 for consent, and reconstructs it with
 `recon/recon_wave_gre_from_twix_integrated_nifti.py`.
@@ -25,10 +19,17 @@ The archive holds the two inputs of an integrated reconstruction:
 | Role | Flag | File |
 |---|---|---|
 | `twix` | `--twix` | one integrated Siemens TWIX `.dat`: GRE k-space of every echo in the `image` container, the appended FLASH calibration in `refscan` SETs 0–4 (four PSF projection sets, then the ACS in SET 4) and the embedded noise scan |
-| `seq` | `--seq` | the exact integrated Pulseq `.seq` file, exported by `seq/gre_3d_wave_with_flash_calibration_tra.m`, that acquired the TWIX file |
+| `seq` | `--seq` | the exact integrated Pulseq `.seq` file that acquired the TWIX file: a July 2026 export (Pulseq v1.5.1, Prisma system limits) of an earlier version of the generator in `seq/` |
 
-The file names, sizes and checksums are listed in `phantom_dataset.json`
-once the dataset is published.
+The phantom was scanned on a 3T Siemens MAGNETOM Cima.X with a 32-channel
+head coil: transverse two-echo flow-compensated 3D Wave-GRE,
+0.88 x 0.88 x 2.5 mm, FOV 220 x 220 x 180 mm, Ry = 3.
+
+The TWIX headers are de-identified: site, scanner serial number, dates,
+times and the placeholder patient values are overwritten; geometry, coil
+selection, the noise scan and the k-space data are unchanged. The file
+names, sizes and checksums are listed in `phantom_dataset.json`. The data
+are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Run the demo
 
@@ -93,8 +94,10 @@ The reconstruction writes BART inputs, maps and echo images to
 `examples/phantom/output/` and one magnitude NIfTI per echo to
 `examples/phantom/output/nifti/`. A rerun reuses complete BART results.
 
-Runtime and peak memory on the phantom dataset will be recorded under
-`reconstruction.resources` in the manifest. GPU memory grows with the matrix
+On one NVIDIA RTX 6000 Ada (48 GB) the demo took about 4 minutes, including
+the checksum test of the data, with peaks of 5.2 GiB GPU memory and 8.2 GiB
+RAM, and wrote 5.0 GiB of outputs (`reconstruction.resources` in the
+manifest). GPU memory grows with the matrix
 and the number of virtual coils (default 12); for reference, a 0.88 mm
 two-echo Wave-GRE with 24 virtual coils peaked at about 11 GB in `bart wave`.
 
