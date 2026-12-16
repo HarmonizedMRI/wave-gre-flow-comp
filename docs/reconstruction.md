@@ -6,10 +6,10 @@
 recon/recon_wave_gre_from_twix_integrated_nifti.py
 ```
 
-Run it from the repository root so the relative `recon/utils/` imports resolve consistently:
+Run it from the repository root, with the reconstruction environment active, so the relative `recon/utils/` imports resolve consistently:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
+python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
 ```
 
 ## Required inputs
@@ -58,7 +58,7 @@ At the beginning of a normal reconstruction, the updated code prints warning-onl
 ### Automatic wave/no-wave detection
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/scan.dat \
     --seq /path/to/scan.seq \
     --out /path/to/recon \
@@ -70,7 +70,7 @@ uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
 ### Force no-wave consistency checking
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/scan.dat \
     --seq /path/to/scan.seq \
     --out /path/to/recon \
@@ -82,7 +82,7 @@ uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
 The existing parser still requires `--twix`, `--seq`, and `--out` even in validation-only mode. The TWIX file is not read when `--validate-only` is active, so a placeholder path is acceptable:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix unused.dat \
     --seq /path/to/scan.seq \
     --out /tmp/wave-gre-validation \
@@ -141,7 +141,7 @@ The full reconstruction is not moved to GPU.
 
 In `auto` mode, missing CuPy, CUDA initialization failures, or the absence of a CUDA GPU cause a reported CPU fallback. Explicit `gpu` mode raises an error when GPU execution is unavailable.
 
-CuPy is therefore optional for CPU reconstruction. Install the `gpu` dependency group only on a CUDA 12 system where GPU-assisted ESPIRiT is desired.
+CuPy is therefore optional for CPU reconstruction. Install the `gpu` dependency group only on a host whose NVIDIA driver supports CUDA 13 (NVIDIA driver 580 or newer) where GPU-assisted ESPIRiT is desired.
 
 For data acquired with more than 32 physical receiver channels, consider explicitly using `--espirit-device cpu`, depending on available CPU RAM, CPU performance, and GPU memory. GPU ESPIRiT can still be appropriate on a sufficiently large GPU, but `cpu` avoids GPU-memory pressure and CUDA-specific failures.
 
@@ -360,7 +360,7 @@ If the default smooth-coefficient diagnostic looks unreliable, first omit
 both bounds to request automatic selection:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/scan.dat \
     --seq /path/to/scan.seq \
     --out /path/to/recon \
@@ -382,7 +382,7 @@ falls back to `smooth`.
 If the automatic result is also unsatisfactory, provide a reviewed interval:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/scan.dat \
     --seq /path/to/scan.seq \
     --out /path/to/recon \

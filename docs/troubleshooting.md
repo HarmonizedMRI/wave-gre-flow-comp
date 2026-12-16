@@ -2,19 +2,6 @@
 
 ## Installation
 
-### `uv sync --locked` reports that the lockfile is stale
-
-Confirm that `pyproject.toml` and `uv.lock` came from the same update bundle and were copied to the repository root. Do not edit `uv.lock` manually.
-
-To intentionally refresh dependency resolution after changing `pyproject.toml`:
-
-```bash
-uv lock
-uv sync
-```
-
-Commit both files together.
-
 ### `pip install --group recon` is not recognized
 
 Dependency-group installation requires pip 25.1 or newer:
@@ -26,13 +13,12 @@ python -m pip install --group recon
 
 ### Python version mismatch
 
-The environment is defined for Python 3.11 through 3.13, with `.python-version` selecting Python 3.11 by default for `uv` and compatible version managers.
+The reconstruction environment supports Python 3.11 through 3.13. Create the virtual environment with one of these versions, for example `python3.12 -m venv .venv`.
 
 Check:
 
 ```bash
 python --version
-uv run python --version
 ```
 
 ### Import errors when running from another folder
@@ -40,7 +26,7 @@ uv run python --version
 Run the reconstruction from the repository root:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
+python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
 ```
 
 The script imports utilities from `recon/utils/` using its current verified layout.
@@ -76,14 +62,14 @@ It fails when CuPy cannot import, CUDA cannot initialize, no GPU is visible, or 
 Check:
 
 ```bash
-uv run python -c "import cupy as cp; print(cp.cuda.runtime.getDeviceCount())"
+python -c "import cupy as cp; print(cp.cuda.runtime.getDeviceCount())"
 ```
 
 Also verify the NVIDIA driver outside Python.
 
 ### Wrong CuPy CUDA family
 
-The optional `gpu` group installs `cupy-cuda12x`. It is intended for a CUDA 12-compatible host. Do not install multiple CuPy variants in the same environment.
+The optional `gpu` group installs `cupy-cuda13x`, which matches the CUDA 13 libraries of the current PyPI PyTorch wheels and needs NVIDIA driver 580 or newer. Do not install multiple CuPy variants in the same environment.
 
 For CPU-only systems, use the default `recon` group and omit `gpu`.
 
@@ -171,7 +157,7 @@ Also confirm that readout oversampling was removed before calibration by using t
 This reflects the current verified parser. Supply a placeholder TWIX path and a temporary output folder:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix unused.dat \
     --seq /path/to/scan.seq \
     --out /tmp/wave-gre-validation \
@@ -387,13 +373,7 @@ Do not reuse sensitivity maps from a different coil setup or geometry.
 
 ### NiBabel import error
 
-Install or resynchronize the reconstruction environment:
-
-```bash
-uv sync --locked
-```
-
-or:
+Install the reconstruction dependencies into the active environment:
 
 ```bash
 python -m pip install --group recon

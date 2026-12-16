@@ -15,7 +15,7 @@ gre_3d_wave_with_flash_calibration_tra  % transverse
 gre_3d_wave_with_flash_calibration_sag  % sagittal
 ```
 
-The sequence code is intentionally kept separate from the Python reconstruction environment. `uv` and `pip` manage only reconstruction dependencies; they do not install MATLAB or Pulseq.
+The sequence code is intentionally kept separate from the Python reconstruction environment. `pip` installs only the reconstruction dependencies; it does not install MATLAB or Pulseq.
 
 ## Path configuration
 

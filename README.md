@@ -15,8 +15,6 @@ The repository has two intentionally separate parts:
 .
 ├── README.md
 ├── pyproject.toml
-├── uv.lock
-├── .python-version
 ├── docs/
 │   ├── sequence.md
 │   ├── reconstruction.md
@@ -57,11 +55,11 @@ Optional scanner-safety checks can use Safe PNS Prediction, a scanner `.asc` fil
 
 ### Reconstruction
 
-- Python 3.11
+- Python 3.11, 3.12 or 3.13
 - CPU reconstruction dependencies defined in `pyproject.toml`
 - GPU-enabled BART and an NVIDIA GPU for the default `bart wave -g` or
   `bart pics -g` path
-- Optional CUDA 12-compatible CuPy only for GPU SigPy ESPIRiT in the explicit SENSE path
+- Optional CUDA 13 CuPy (NVIDIA driver 580 or newer) only for GPU SigPy ESPIRiT in the explicit SENSE path
 
 Current device behavior:
 
@@ -92,7 +90,7 @@ support and `0.9` for a stricter map-support mask.
 For `slice2d`, omit `--espirit-cpu-workers` to use Joblib's available physical-core count automatically, or set an explicit limit on shared systems. For example:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/meas_wave_gre.dat \
     --seq /path/to/matching_wave_gre.seq \
     --out /path/to/reconstruction \
@@ -120,34 +118,12 @@ cd wave-gre-flow-comp
 
 ## Install the reconstruction environment
 
-### Recommended: uv
-
-Install `uv`, then create the locked CPU-capable environment:
-
-```bash
-uv sync --locked
-```
-
-Run commands inside the environment with `uv run`:
+The reconstruction runs with Python 3.11, 3.12 or 3.13. Create a virtual
+environment and install the `recon` dependency group of `pyproject.toml`
+with `pip` 25.1 or newer, which reads dependency groups directly:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
-```
-
-To include CUDA 12 CuPy for GPU-assisted ESPIRiT:
-
-```bash
-uv sync --locked --group gpu
-```
-
-The committed `uv.lock` records the exact resolved Python dependencies. The host NVIDIA driver and GPU remain system requirements and are not included in the lockfile.
-
-### Alternative: pip
-
-`pip` 25.1 or newer can install the standardized dependency groups from `pyproject.toml`:
-
-```bash
-python3.11 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group recon
@@ -159,13 +135,18 @@ On Windows PowerShell, activate the environment with:
 .venv\Scripts\Activate.ps1
 ```
 
-For CUDA 12 CuPy:
+To include CUDA 13 CuPy for GPU-assisted ESPIRiT, install the `gpu` group,
+which also contains `recon`; it needs NVIDIA driver 580 or newer:
 
 ```bash
 python -m pip install --group gpu
 ```
 
-The `pip` route resolves compatible versions at installation time. Use `uv sync --locked` when exact lockfile reproduction is important.
+Activate the environment in every new shell before running the commands
+below. `pip` installs the newest compatible package versions; the phantom
+example was reconstructed with Python 3.12, NumPy 2.4, SciPy 1.17, PyTorch
+2.13, SigPy 0.1.27, pyMapVBVD 0.6.1 and PyPulseq 1.5.0. The host NVIDIA
+driver and GPU remain system requirements that `pip` does not install.
 
 ## Generate the integrated sequence
 
@@ -209,13 +190,13 @@ refscan  -> four FLASH projection-calibration sets plus one ACS set
 Review all command-line arguments:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
+python recon/recon_wave_gre_from_twix_integrated_nifti.py --help
 ```
 
 Typical reconstruction with automatic wave/no-wave detection, automatic ESPIRiT device selection, and NIfTI export:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/meas_wave_gre.dat \
     --seq /path/to/matching_wave_gre.seq \
     --out /path/to/reconstruction \
@@ -264,7 +245,7 @@ having correct anatomical orientation.
 Force a fully CPU-capable run:
 
 ```bash
-uv run python recon/recon_wave_gre_from_twix_integrated_nifti.py \
+python recon/recon_wave_gre_from_twix_integrated_nifti.py \
     --twix /path/to/meas_wave_gre.dat \
     --seq /path/to/matching_wave_gre.seq \
     --out /path/to/reconstruction \
@@ -283,8 +264,8 @@ multi-echo Wave-GRE phantom scan after asking for consent and runs the
 integrated reconstruction on it:
 
 ```bash
-uv run python examples/phantom/run_phantom_demo.py --dry-run   # checks and command only
-uv run python examples/phantom/run_phantom_demo.py
+python examples/phantom/run_phantom_demo.py --dry-run   # checks and command only
+python examples/phantom/run_phantom_demo.py
 ```
 
 The data are a 2.4 GiB archive hosted on Dropbox and licensed under
